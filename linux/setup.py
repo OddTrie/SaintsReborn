@@ -389,7 +389,7 @@ class Engine:
             raise SetupError('Native recompiler development headers are incomplete: ' + ', '.join(missing))
 
     def prepare_llvm_runtime(self):
-        # LLVM 19's linker/manifest tool require the old libxml2.so.2 ABI.
+        # LLVM 22's linker/manifest tool require the old libxml2.so.2 ABI.
         # Keep it separate so newer Git/ICU dependencies need no downgrade.
         runtime = self.alias / 'llvm-runtime'
         if not (runtime / 'lib/libxml2.so.2').is_file():
@@ -482,8 +482,8 @@ class Engine:
         libc, version = platform.libc_ver()
         if libc != 'glibc':
             raise SetupError('This installer needs a glibc Linux system. Alpine/musl needs a glibc container or separate packaging.')
-        if tuple(map(int, version.split('.')[:2])) < (2, 28):
-            raise SetupError('The portable LLVM toolchain requires glibc 2.28 or newer. Use a newer distro or a compatible container.')
+        if tuple(map(int, version.split('.')[:2])) < (2, 34):
+            raise SetupError('The portable LLVM toolchain requires glibc 2.34 or newer. Use a newer distro or a compatible container.')
         if not Path('/lib64/ld-linux-x86-64.so.2').exists():
             raise SetupError('The standard Linux executable loader is missing. On NixOS, configure nix-ld or use an FHS container before running this installer.')
         self.destination = validate_destination(self.destination, self.update,

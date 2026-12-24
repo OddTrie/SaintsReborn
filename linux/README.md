@@ -2,7 +2,7 @@
 
 This fork builds Saints Reborn on Linux from **your own** Saints Row (Xbox 360) disc and plays it
 with Proton. It builds the same Windows game as the Windows Setup: the same recompiled code,
-the same clang 19, the same PGO profiles. Proton then runs it. There is no separate Linux
+the same clang 22, the same PGO profiles. Proton then runs it. There is no separate Linux
 renderer to fall behind the Windows one.
 
 The setup never asks for `sudo` and changes nothing in the system. Everything it downloads goes
@@ -43,7 +43,7 @@ The setup checks this itself and says what to do.
 | SteamOS / Steam Deck | Run the setup in Desktop Mode, then **Add to Steam**. |
 | Bazzite, Fedora Silverblue/Kinoite, Aurora, Bluefin, openSUSE Aeon, Vanilla OS | Works: nothing goes into the read-only system. |
 | NixOS | Turn on `programs.nix-ld.enable = true;` or run the setup inside an FHS container. |
-| Alpine, Void (musl), Chimera | Not supported directly (needs glibc 2.28+): use a distrobox. |
+| Alpine, Void (musl), Chimera | Not supported directly (needs glibc 2.34+): use a distrobox. |
 | ARM | Not supported: the recompiled game is x86-64 code. |
 
 Every distribution also needs:

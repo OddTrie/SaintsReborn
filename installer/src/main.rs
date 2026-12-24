@@ -17,6 +17,7 @@ mod pipeline;
 mod platform;
 mod report;
 mod tools;
+mod update;
 
 use pipeline::{GameSource, Options};
 use report::Reporter;
@@ -29,6 +30,7 @@ const HELP: &str = "Saints Reborn Setup
 Without options the setup window opens. Command line use:
   SaintsReborn-Setup --cli --dir <folder> [--iso <file> | --game-dir <folder>]
                      --accept-license [--update] [--force] [--no-shortcut]
+                     [--branch <name>]
 
   --dir <folder>       install folder (or the existing Saints Reborn folder)
   --iso <file>         your Saints Row (Xbox 360) disc image
@@ -40,6 +42,10 @@ Without options the setup window opens. Command line use:
   --no-shortcut        no desktop shortcut
   --no-integration     no shortcuts or menu entries at all, and the folder is
                        not remembered (for test builds)
+  --branch <name>      build another branch of the repository (a beta to
+                       test); the install keeps it for its updates until
+                       --branch main
+  --version            print this Setup's version
   --online-stamp <src> print the online pack stamp of a source folder
   --sdk-only <src>     only build the toolchain, the SDK and the recompiler
                        for a source folder (for CI; no game files needed)";
@@ -56,8 +62,12 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .map(PathBuf::from)
     };
-    let cli =
-        has("--cli") || has("--help") || has("-h") || has("--online-stamp") || has("--sdk-only");
+    let cli = has("--cli")
+        || has("--help")
+        || has("-h")
+        || has("--online-stamp")
+        || has("--sdk-only")
+        || has("--version");
     if cli {
         platform::attach_console();
     }
@@ -65,6 +75,11 @@ fn main() {
         println!("{HELP}");
         return;
     }
+    if has("--version") {
+        println!("{}", config::APP_VERSION);
+        return;
+    }
+    update::remove_replaced_setup();
     if let Some(src) = value("--online-stamp") {
         let commit = pipeline::sdk_commit(&src);
         match online::stamp(&src, &commit) {
@@ -111,6 +126,8 @@ fn main() {
             accept_license: has("--accept-license"),
             force: has("--force"),
             eos: std::env::var_os("SR_EOS").map(PathBuf::from),
+            branch: value("--branch").map(|b| b.to_string_lossy().into_owned()),
+            cli: true,
         };
         if let Err(e) = pipeline::validate(&o) {
             eprintln!("{e:#}");
@@ -135,6 +152,7 @@ fn main() {
     {
         let update = has("--update");
         let dir = value("--dir");
+        let branch = value("--branch").map(|b| b.to_string_lossy().into_owned());
         let options = eframe::NativeOptions {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_title("Saints Reborn Setup")
@@ -147,7 +165,7 @@ fn main() {
             options,
             Box::new(move |cc| {
                 cc.egui_ctx.set_theme(eframe::egui::Theme::Dark);
-                Ok(Box::new(gui::SetupApp::new(update, dir)))
+                Ok(Box::new(gui::SetupApp::new(update, dir, branch)))
             }),
         );
     }
