@@ -160,6 +160,15 @@ def short_alias(destination):
     return link
 
 
+# micromamba run resolves the /tmp alias, so its activation scripts put the real folder in CONDA_PREFIX,
+# CFLAGS, LDFLAGS and so on. Compilers split those at spaces ("Saints Row"), so put the alias back.
+IN_ENV = """import os, sys
+real, alias = map(os.fsencode, sys.argv[1:3])
+env = {k: v.replace(real, alias) for k, v in os.environb.items()}
+os.execvpe(sys.argv[3], sys.argv[3:], env)
+"""
+
+
 def desktop_value(text):
     return str(text).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
 
@@ -347,7 +356,9 @@ class Engine:
         return [self.alias / 'micromamba', '--no-rc', '--root-prefix', self.alias / 'packages', *args]
 
     def inside(self, *args):
-        return self.mamba('run', '--prefix', self.alias / 'env', *args)
+        prefix = self.alias / 'env'
+        return self.mamba('run', '--prefix', prefix, prefix / 'bin/python', '-I', self.alias / 'in-env.py',
+                          self.alias.resolve(), self.alias, *args)
 
     def prepare_environment(self):
         self.download(MAMBA_URL, self.work / 'micromamba', MAMBA_SHA256)
@@ -372,8 +383,23 @@ class Engine:
             'LD_LIBRARY_PATH': str(prefix / 'lib') + (':' + self.env['LD_LIBRARY_PATH'] if self.env.get('LD_LIBRARY_PATH') else ''),
         })
         (self.work / 'tmp').mkdir(exist_ok=True)
+        atomic_text(self.work / 'in-env.py', IN_ENV)
+        self.repair_native_paths()
         self.prepare_llvm_runtime()
         self.validate_native_packages()
+
+    def repair_native_paths(self):
+        # micromamba resolves the alias when it installs too: GCC's specs (an unquoted -rpath) and the
+        # pkg-config files then name the real folder, and every link fails if that has spaces in it.
+        real, alias = os.fsencode(self.alias.resolve()), os.fsencode(self.alias)
+        prefix = self.work / 'env'
+        for pattern in ('lib/gcc/*/*/specs', 'lib/pkgconfig/*.pc', 'share/pkgconfig/*.pc'):
+            for path in prefix.glob(pattern):
+                data = path.read_bytes()
+                if real in data:
+                    partial = path.with_name(path.name + '.partial')
+                    partial.write_bytes(data.replace(real, alias))
+                    partial.replace(path)
 
     def validate_native_packages(self):
         prefix = self.alias / 'env'
