@@ -155,23 +155,14 @@ pub fn run_all(r: &Reporter, o: &Options) -> Result<String> {
     platform::ensure_vc_runtime(r, &downloads)?;
 
     let branch = update::branch(&dir, o.branch.as_deref())?;
-    let updated = get_source(r, &tc, &dir, &branch)?;
+    get_source(r, &tc, &dir, &branch)?;
     update::remember_branch(&dir, &branch);
     update::ensure_current_setup(r, &dir, &downloads, o.cli)?;
     let dist = dir.join("dist");
     let build = dir.join("build");
     let stamps = Stamps(build.join("stamps"));
-    let revision = capture(
-        tc.env
-            .command(&tc.git)
-            .arg("-C")
-            .arg(&dir)
-            .args(["rev-parse", "HEAD"]),
-    )
-    .context("Could not identify the downloaded source revision")?;
-    let install_key = format!("{} {}", config::TOOLCHAIN_ID, revision.trim());
-    if !updated && installed(&stamps, &dist, &install_key) && !o.force && o.game == GameSource::None
-    {
+    let head = source_commit(&tc, &dir);
+    if game_is_current(&dist, &stamps, &head) && !o.force && o.game == GameSource::None {
         r.status("Checking the online play files");
         let commit = sdk_commit(&dir);
         if let Err(e) = online::install(r, &dir, &dist, &commit, &downloads) {
@@ -180,9 +171,11 @@ pub fn run_all(r: &Reporter, o: &Options) -> Result<String> {
         finish(r, o, &dir);
         return Ok("Saints Reborn is already up to date.".into());
     }
-    stamps.clear("installed");
+    stamps.clear("built");
     build_game(r, &tc, o, &dir, &downloads)?;
-    stamps.mark("installed", &install_key)?;
+    if !head.is_empty() {
+        stamps.mark("built", &head)?;
+    }
     finish(r, o, &dir);
     Ok(if o.update {
         "Saints Reborn is updated."
@@ -192,33 +185,24 @@ pub fn run_all(r: &Reporter, o: &Options) -> Result<String> {
     .into())
 }
 
-// A toolchain stamp is written before compilation and cannot prove success.
-fn installed(stamps: &Stamps, dist: &Path, key: &str) -> bool {
-    stamps.done("installed", key)
-        && dist.join("saintsrow.exe").is_file()
-        && dist.join("WhompaysModLoader.exe").is_file()
+/// The commit of the source in `dir`; empty when git can't tell.
+fn source_commit(tc: &Toolchain, dir: &Path) -> String {
+    let mut c = tc.env.command(&tc.git);
+    c.arg("-C").arg(dir).args(["rev-parse", "HEAD"]);
+    capture(&mut c).unwrap_or_default().trim().to_string()
 }
 
-#[cfg(test)]
-mod completion_tests {
-    use super::*;
-
-    #[test]
-    fn failed_build_with_old_executables_is_not_an_installed_revision() {
-        let root = std::env::temp_dir().join(format!("sr-completion-{}", std::process::id()));
-        fs::create_dir_all(root.join("stamps")).unwrap();
-        let stamps = Stamps(root.join("stamps"));
-        fs::write(root.join("saintsrow.exe"), b"old build").unwrap();
-        fs::write(root.join("WhompaysModLoader.exe"), b"old build").unwrap();
-        stamps.mark("toolchain", config::TOOLCHAIN_ID).unwrap();
-        assert!(!installed(&stamps, &root, "current revision"));
-        stamps.mark("installed", "current revision").unwrap();
-        assert!(installed(&stamps, &root, "current revision"));
-        assert!(!installed(&stamps, &root, "next revision"));
-        stamps.clear("installed");
-        assert!(!installed(&stamps, &root, "current revision"));
-        fs::remove_dir_all(root).unwrap();
-    }
+/// True when the game in `dist` was built from the source commit `head`. The
+/// source being the latest is not enough: a run that stopped after the
+/// download (a failed build, or a Setup that handed over to a newer one,
+/// update.rs) leaves the new source next to the old game. Installs from before
+/// the "built" stamp are built once more, which only redoes what changed.
+fn game_is_current(dist: &Path, stamps: &Stamps, head: &str) -> bool {
+    !head.is_empty()
+        && stamps.done("built", head)
+        && stamps.done("toolchain", config::TOOLCHAIN_ID)
+        && dist.join("saintsrow.exe").exists()
+        && dist.join("WhompaysModLoader.exe").exists()
 }
 
 /// For CI: the toolchain, the SDK and the recompiler only (no game files
@@ -264,8 +248,8 @@ fn finish(r: &Reporter, o: &Options, dir: &Path) {
     r.progress(Some(1.0));
 }
 
-/// Returns true when the source changed (new install or new patches).
-fn get_source(r: &Reporter, tc: &Toolchain, dir: &Path, branch: &str) -> Result<bool> {
+/// Downloads the source (new install) or brings it to the branch's newest commit.
+fn get_source(r: &Reporter, tc: &Toolchain, dir: &Path, branch: &str) -> Result<()> {
     let git = |args: &[&str]| {
         let mut c = tc.env.command(&tc.git);
         c.arg("-C").arg(dir).args(args);
@@ -309,7 +293,7 @@ fn get_source(r: &Reporter, tc: &Toolchain, dir: &Path, branch: &str) -> Result<
                 "Source code is already the latest version ({}).",
                 short(&after)
             ));
-            return Ok(false);
+            return Ok(());
         }
         run(
             r,
@@ -328,7 +312,7 @@ fn get_source(r: &Reporter, tc: &Toolchain, dir: &Path, branch: &str) -> Result<
             },
             short(&after)
         ));
-        return Ok(true);
+        return Ok(());
     }
     r.status("Downloading the Saints Reborn source code");
     let tmp = dir.join(".download");
@@ -351,7 +335,7 @@ fn get_source(r: &Reporter, tc: &Toolchain, dir: &Path, branch: &str) -> Result<
         fs::rename(e.path(), dir.join(e.file_name()))?;
     }
     fsx::remove_dir(&tmp)?;
-    Ok(true)
+    Ok(())
 }
 
 fn short(sha: &str) -> String {
@@ -570,6 +554,7 @@ fn build_sdk(
         "-DCMAKE_DEFAULT_BUILD_TYPE=Release",
     ]);
     c.arg(format!("-DCMAKE_INSTALL_PREFIX={}", cm(sdk_install)));
+    c.arg(python_arg(tc));
     if let Some(g) = &gpu_pgo {
         c.arg("-DREX_GPU_PGO=use")
             .arg(format!("-DREX_GPU_PGO_PROFILE={}", cm(g)));
@@ -656,6 +641,13 @@ fn common_cmake_args(tc: &Toolchain) -> Vec<String> {
     // first configure failed with "could not open 'msvcrtd.lib'".
     v.push("-DCMAKE_TRY_COMPILE_CONFIGURATION=Release".into());
     v
+}
+
+/// The Python glslang's CMake files use. SDK v0.15 always builds glslang (v0.10
+/// did only for Vulkan), so its configure stops on a PC without Python. Passed
+/// every time: it also replaces one an earlier configure found that is gone.
+fn python_arg(tc: &Toolchain) -> String {
+    format!("-DPYTHON_EXECUTABLE={}", cm(&tc.python))
 }
 
 fn ninja_path(tc: &Toolchain) -> PathBuf {
@@ -931,6 +923,7 @@ fn host_rexglue(
     }
     c.arg("-DCMAKE_LINKER_TYPE=LLD");
     c.arg(format!("-DCMAKE_MAKE_PROGRAM={}", cm(&ninja_path(tc))));
+    c.arg(python_arg(tc));
     // The SDK configures its UI targets even when only rexglue is built.
     // Supply the private X11/Wayland metadata and avoid Conda's shell wrapper,
     // which expects CC even though Env intentionally removes compiler flags.
@@ -1658,4 +1651,32 @@ fn make_glyphs(
         .arg(root.join("tools").join("glyphgen").join("art.txt"))
         .arg(dist.join("kbm_ui.bin"));
     run(r, c, "glyphgen", |_| {})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_downloaded_but_unbuilt_update_is_not_current() {
+        let root = std::env::temp_dir().join(format!("sr-setup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dist = root.join("dist");
+        let stamps = Stamps(root.join("build").join("stamps"));
+        fs::create_dir_all(&dist).unwrap();
+        fs::create_dir_all(&stamps.0).unwrap();
+        fs::write(dist.join("saintsrow.exe"), "x").unwrap();
+        fs::write(dist.join("WhompaysModLoader.exe"), "x").unwrap();
+        stamps.mark("toolchain", config::TOOLCHAIN_ID).unwrap();
+        // An install from before the stamp, then a finished build.
+        assert!(!game_is_current(&dist, &stamps, "aaa"));
+        stamps.mark("built", "aaa").unwrap();
+        assert!(game_is_current(&dist, &stamps, "aaa"));
+        // The source moved on, the game did not.
+        assert!(!game_is_current(&dist, &stamps, "bbb"));
+        assert!(!game_is_current(&dist, &stamps, ""));
+        fs::remove_file(dist.join("saintsrow.exe")).unwrap();
+        assert!(!game_is_current(&dist, &stamps, "aaa"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }
